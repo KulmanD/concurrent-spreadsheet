@@ -138,10 +138,6 @@ dotnet run --project "SpreadSheetApp/SpreadSheetApp.csproj" --configuration Rele
 
 Edit values directly in the grid, select **Apply changes** to update the in-memory spreadsheet, and use **Save** or **Load** for CSV files. Saving also applies current grid edits first.
 
-### Screenshot
-
-A cropped application-only screenshot will be added after the final Windows 11 manual verification. No desktop, account name, local path, or other private information should be visible in the image.
-
 ## Tests
 
 The xUnit suite covers:
@@ -162,6 +158,7 @@ The xUnit suite covers:
 - CSV support is intentionally basic. Commas, quotes, and embedded newlines inside cell values are not escaped or parsed as standard CSV fields.
 - Data is stored in memory; there is no database, autosave, or recovery log.
 - The graphical interface is Windows-only.
+- Windows CI verifies that the interface builds successfully, but the repository does not include automated UI interaction tests.
 - The spreadsheet does not evaluate formulas or provide formatting, sorting, or workbook features.
 - Mutex acquisition uses a fixed timeout and does not expose cancellation.
 - The project is an educational concurrency exercise rather than a production spreadsheet application.

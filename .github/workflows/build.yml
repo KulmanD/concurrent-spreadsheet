@@ -1,4 +1,4 @@
-name: Build
+name: Build and test
 
 on:
   push:
@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  ubuntu:
+    name: Core, tests, and simulator (Ubuntu)
     runs-on: ubuntu-latest
 
     steps:
@@ -23,10 +24,35 @@ jobs:
           dotnet-version: 8.0.x
 
       - name: Restore dependencies
-        run: dotnet restore "Threads and Synchronization/Threads and Synchronization.csproj"
+        run: dotnet restore "ConcurrentSpreadsheet.Tests/ConcurrentSpreadsheet.Tests.csproj"
 
       - name: Build core project
         run: dotnet build "Threads and Synchronization/Threads and Synchronization.csproj" --configuration Release --no-restore
 
+      - name: Run tests
+        run: dotnet test "ConcurrentSpreadsheet.Tests/ConcurrentSpreadsheet.Tests.csproj" --configuration Release --no-restore
+
       - name: Run simulator smoke test
         run: dotnet run --project "Threads and Synchronization/Threads and Synchronization.csproj" --configuration Release --no-build -- 3 3 2 5 0
+
+  windows:
+    name: Full solution and tests (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore solution
+        run: dotnet restore "Threads and Synchronization.sln"
+
+      - name: Build full solution
+        run: dotnet build "Threads and Synchronization.sln" --configuration Release --no-restore
+
+      - name: Run tests
+        run: dotnet test "ConcurrentSpreadsheet.Tests/ConcurrentSpreadsheet.Tests.csproj" --configuration Release --no-build

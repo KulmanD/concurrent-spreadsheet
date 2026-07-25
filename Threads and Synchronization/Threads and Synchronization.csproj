@@ -6,6 +6,16 @@
         <RootNamespace>Threads_and_Synchronization</RootNamespace>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     </PropertyGroup>
+
+    <ItemGroup>
+        <Compile Remove="MySemaphore.cs" />
+        <None Include="MySemaphore.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="ConcurrentSpreadsheet.Tests" />
+    </ItemGroup>
 
 </Project>

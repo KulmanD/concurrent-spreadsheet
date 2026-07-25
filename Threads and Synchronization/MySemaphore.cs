@@ -1,6 +1,7 @@
-﻿namespace Threads_and_Synchronization;
-//TODO remove this class before submission (already included in report.pdf )
-class MySemaphore
+namespace Threads_and_Synchronization;
+
+// Educational example only. This implementation is intentionally excluded from the application build.
+internal class MySemaphore
 {
     private int _count;
     private readonly int _maxCount;
@@ -43,65 +44,4 @@ class MySemaphore
             return true;
         }
     }
-    public void RunThreads()
-    {
-        Semaphore second = new Semaphore(0, 1);
-        Semaphore third = new Semaphore(0, 1);
-
-        void CreateThread(Action action) {
-            new Thread(() => action()).Start();
-        }
-
-        CreateThread(() => {
-            Console.WriteLine("S1");
-            second.Release();
-        });
-
-        CreateThread(() => {
-            second.WaitOne();
-            Console.WriteLine("S2");
-            third.Release();
-        });
-
-        CreateThread(() => {
-            third.WaitOne();
-            Console.WriteLine("S3");
-        });
-    }
 }
-
-// class Program
-//     {
-//         static MySemaphore semaphore = new MySemaphore(3, 3); // Max 3 threads concurrently
-//         static Random rand = new Random();
-//
-//         static void Worker(int id)
-//         {
-//             Console.WriteLine($"Thread {id} waiting to enter...");
-//             semaphore.WaitOne(); // Acquire permit
-//
-//             Console.WriteLine($"Thread {id} entered.");
-//             Thread.Sleep(rand.Next(1000, 3000)); // Simulate work
-//
-//             Console.WriteLine($"Thread {id} leaving.");
-//             semaphore.Release(); // Release permit
-//         }
-//
-//         static void Main(string[] args)
-//         {
-//             Thread[] threads = new Thread[10];
-//             for (int i = 0; i < threads.Length; i++)
-//             {
-//                 int capture = i;
-//                 threads[i] = new Thread(() => Worker(capture));
-//                 threads[i].Start();
-//             }
-//
-//             foreach (var thread in threads)
-//             {
-//                 thread.Join();
-//             }
-//
-//             Console.WriteLine("All threads completed.");
-//         }
-//     }

@@ -1,228 +1,278 @@
-namespace Threads_and_Synchronization
+namespace Threads_and_Synchronization;
+
+public static class Simulator
 {
-    public class Simulator
+    private static readonly string[] SampleWords =
     {
-        private static string[] sampleWords =
+        "hello", "it's", "me", "IWas", "wondering", "if", "after", "all", "those", "years", "you", "would", "like",
+        "to", "meet"
+    };
+
+    public static int Main(string[] args)
+    {
+        if (!TryParseArguments(args, out int rows, out int cols, out int threadCount, out int operationCount, out int sleepMilliseconds))
         {
-            "hello", "it's", "me", "IWas", "wondering", "if", "after", "all", "those", "years", "you", "would", "like",
-            "to", "meet"
-        };
-        static readonly Random _rndm = new Random();
-
-        public static void Main(string[] args)
-        {
-            if (args.Length < 5)
-            {
-                Console.WriteLine("Usage: Simulator <rows> <cols> <nThreads> <nOperations> <msSleep>");
-                return;
-            }
-
-            int rows = int.Parse(args[0]);
-            int cols = int.Parse(args[1]);
-            int nThreads = int.Parse(args[2]);
-            int nOps = int.Parse(args[3]);
-            int msSleep = int.Parse(args[4]);
-
-            var sheet = new SharableSpreadSheet(rows, cols, nThreads);
-
-            //  Toggle prepopulation here
-            bool doPrepopulate = true;
-            if (doPrepopulate)
-                PrepopulateSheet(sheet, rows, cols);
-
-            Console.WriteLine($"[Simulator] created spreadsheet {rows}x{cols}, {nThreads} users, {nOps} ops/thread, sleep: {msSleep}ms.");
-
-            var tasks = new Task[nThreads];
-            for (int t = 0; t < nThreads; t++)
-            {
-                int userId = t;
-                tasks[t] = Task.Run(() =>
-                {
-                    for (int op = 0; op < nOps; op++)
-                    {
-                        PerformRandomOperation(sheet, userId, rows, cols);
-                        Thread.Sleep(msSleep);
-                    }
-                });
-            }
-
-            Task.WaitAll(tasks);
-            Console.WriteLine(" --[Simulator]-- all user threads completed succesfuly.");
+            return 1;
         }
 
-        /// <summary>
-        /// Prepopulate the sheet with a mix of sampleWords and suffixed sampleWords.
-        /// for testing purposes.
-        /// </summary>
-        public static void PrepopulateSheet(SharableSpreadSheet sheet, int rows, int cols)
-        {
-            for (int i = 0; i < rows; i++)
-            for (int j = 0; j < cols; j++)
-            {
-                // 1 in 4 cells get a plain sampleWord
-                if ((i + j) % 4 == 0)
-                    sheet.setCell(i, j, sampleWords[_rndm.Next(sampleWords.Length)]);
-                else
-                    sheet.setCell(i, j, sampleWords[_rndm.Next(sampleWords.Length)] + "_" + _rndm.Next(100));
-            }
-        }
+        var sheet = new SharableSpreadSheet(rows, cols, threadCount);
+        PrepopulateSheet(sheet, rows, cols);
 
-        static void PerformRandomOperation(SharableSpreadSheet sheet, int userId, int rows, int cols)
+        Console.WriteLine(
+            $"[Simulator] created spreadsheet {rows}x{cols}, {threadCount} users, " +
+            $"{operationCount} ops/thread, sleep: {sleepMilliseconds}ms.");
+
+        var errors = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        var tasks = new Task[threadCount];
+        for (int threadIndex = 0; threadIndex < threadCount; threadIndex++)
         {
-            int op = _rndm.Next(12);
-            try
+            int userId = threadIndex;
+            tasks[threadIndex] = Task.Run(() =>
             {
-                switch (op)
+                for (int operation = 0; operation < operationCount; operation++)
                 {
-                    case 0: // setCell
+                    try
                     {
-                        int r = _rndm.Next(rows);
-                        int c = _rndm.Next(cols);
-                        // 1 in 3 chance for plain word, rest suffixed
-                        string val;
-                        if (_rndm.Next(3) == 0)
-                        {
-                            val = sampleWords[_rndm.Next(sampleWords.Length)];
-                        }
-                        else
-                        {
-                            val = sampleWords[_rndm.Next(sampleWords.Length)] + "_" + _rndm.Next(100);
-                        }
-                        sheet.setCell(r, c, val);
-                        Console.WriteLine($"User [{userId}]: setCell({r},{c},\"{val}\")");
-                        break;
+                        PerformRandomOperation(sheet, userId);
                     }
-                    case 1: // getCell
+                    catch (Exception exception)
                     {
-                        int r = _rndm.Next(rows);
-                        int c = _rndm.Next(cols);
-                        string val = sheet.getCell(r, c);
-                        Console.WriteLine($"User [{userId}]: getCell({r},{c}) = \"{val}\"");
-                        break;
+                        errors.Enqueue(exception);
+                        Console.Error.WriteLine($"User [{userId}] ERROR: {exception.Message}");
                     }
-                    case 2: // exchangeRows
-                    {
-                        int r1 = _rndm.Next(rows);
-                        int r2 = _rndm.Next(rows);
-                        if (r1 != r2)
-                        {
-                            sheet.exchangeRows(r1, r2);
-                            Console.WriteLine($"User [{userId}]: exchangeRows({r1},{r2})");
-                        }
-                        break;
-                    }
-                    case 3: // exchangeCols
-                    {
-                        int c1 = _rndm.Next(cols);
-                        int c2 = _rndm.Next(cols);
-                        if (c1 != c2)
-                        {
-                            sheet.exchangeCols(c1, c2);
-                            Console.WriteLine($"User [{userId}]: exchangeCols({c1},{c2})");
-                        }
-                        break;
-                    }
-                    case 4: // addRow
-                    {
-                        int after = _rndm.Next(rows);
-                        sheet.addRow(after);
-                        rows++; // Spreadsheet grows, update upper bound
-                        Console.WriteLine($"User [{userId}]: addRow({after})");
-                        break;
-                    }
-                    case 5: // addCol
-                    {
-                        int after = _rndm.Next(cols);
-                        sheet.addCol(after);
-                        cols++;
-                        Console.WriteLine($"User [{userId}]: addCol({after})");
-                        break;
-                    }
-                    case 6: // searchString
-                    {
-                        string str = sampleWords[_rndm.Next(sampleWords.Length)];
-                        var res = sheet.searchString(str);
-                        string msg;
-                        if (res == null)
-                        {
-                            msg = "not found";
-                        }
-                        else
-                        {
-                            msg = $"found at [{res.Item1},{res.Item2}]";
-                        }
-                        Console.WriteLine($"User [{userId}]: searchString(\"{str}\") => {msg}");
-                        break;
-                    }
-                    case 7: // setAll
-                    {
-                        string oldStr = sampleWords[_rndm.Next(sampleWords.Length)];
-                        string newStr = sampleWords[_rndm.Next(sampleWords.Length)] + "_upd";
-                        sheet.setAll(oldStr, newStr, false);
-                        Console.WriteLine($"User [{userId}]: setAll(\"{oldStr}\", \"{newStr}\", false)");
-                        break;
-                    }
-                    case 8: // findAll
-                    {
-                        string str = sampleWords[_rndm.Next(sampleWords.Length)];
-                        bool exact = _rndm.Next(2) == 0;
-                        Tuple<int,int>[] res = sheet.findAll(str, exact);
-                        Console.WriteLine($"User [{userId}]: findAll(\"{str}\", exact={exact}) => count={res.Length}");
-                        break;
-                    }
-                    case 9: // searchInRow
-                    {
-                        int row = _rndm.Next(rows);
-                        string str = sampleWords[_rndm.Next(sampleWords.Length)];
-                        int colIdx = sheet.searchInRow(row, str);
-                        string msg = colIdx == -1 ? "not found" : $"found at col {colIdx}";
-                        Console.WriteLine($"User [{userId}]: searchInRow({row}, \"{str}\") => {msg}");
-                        break;
-                    }
-                    case 10: // searchInCol
-                    {
-                        int col = _rndm.Next(cols);
-                        string str = sampleWords[_rndm.Next(sampleWords.Length)];
-                        int rowIdx = sheet.searchInCol(col, str);
-                        string msg = rowIdx == -1 ? "not found" : $"found at row {rowIdx}";
-                        Console.WriteLine($"User [{userId}]: searchInCol({col}, \"{str}\") => {msg}");
-                        break;
-                    }
-                    case 11: // searchInRange
-                    {
-                        int r1 = _rndm.Next(rows);
-                        int r2 = _rndm.Next(rows);
-                        int c1 = _rndm.Next(cols);
-                        int c2 = _rndm.Next(cols);
-                        if (r1 > r2)
-                        {
-                            (r1, r2) = (r2, r1);
-                        }
 
-                        if (c1 > c2)
-                        {
-                            (c1, c2) = (c2, c1);
-                        }
-                        string str = sampleWords[_rndm.Next(sampleWords.Length)];
-                        Tuple<int,int> res = sheet.searchInRange(r1, r2, c1, c2, str);
-                        string msg;
-                        if (res == null)
-                        {
-                            msg = "not found";
-                        }
-                        else
-                        {
-                            msg = $"found at [{res.Item1},{res.Item2}]";
-                        }
-                        Console.WriteLine($"User [{userId}]: searchInRange({r1},{r2},{c1},{c2}, \"{str}\") => {msg}");
-                        break;
-                    }
+                    Thread.Sleep(sleepMilliseconds);
                 }
-            }
-            catch (Exception e)
+            });
+        }
+
+        Task.WaitAll(tasks);
+        if (!errors.IsEmpty)
+        {
+            Console.Error.WriteLine($"[Simulator] completed with {errors.Count} operation error(s).");
+            return 2;
+        }
+
+        Console.WriteLine("--[Simulator]-- all user threads completed successfully.");
+        return 0;
+    }
+
+    public static void PrepopulateSheet(SharableSpreadSheet sheet, int rows, int cols)
+    {
+        ArgumentNullException.ThrowIfNull(sheet);
+
+        Tuple<int, int> size = sheet.getSize();
+        if (rows < 0 || rows > size.Item1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(rows));
+        }
+
+        if (cols < 0 || cols > size.Item2)
+        {
+            throw new ArgumentOutOfRangeException(nameof(cols));
+        }
+
+        for (int row = 0; row < rows; row++)
+        {
+            for (int col = 0; col < cols; col++)
             {
-                Console.WriteLine($"User [{userId}] ERROR: {e.Message}");
+                string word = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                string value = (row + col) % 4 == 0 ? word : $"{word}_{Random.Shared.Next(100)}";
+                sheet.setCell(row, col, value);
             }
+        }
+    }
+
+    private static bool TryParseArguments(
+        string[] args,
+        out int rows,
+        out int cols,
+        out int threadCount,
+        out int operationCount,
+        out int sleepMilliseconds)
+    {
+        rows = 0;
+        cols = 0;
+        threadCount = 0;
+        operationCount = 0;
+        sleepMilliseconds = 0;
+
+        if (args.Length != 5)
+        {
+            WriteUsageError("Expected exactly five arguments.");
+            return false;
+        }
+
+        if (!TryParsePositive(args[0], "rows", out rows) ||
+            !TryParsePositive(args[1], "cols", out cols) ||
+            !TryParsePositive(args[2], "nThreads", out threadCount) ||
+            !TryParseNonNegative(args[3], "nOperations", out operationCount) ||
+            !TryParseNonNegative(args[4], "msSleep", out sleepMilliseconds))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryParsePositive(string value, string name, out int parsed)
+    {
+        if (!int.TryParse(value, out parsed) || parsed <= 0)
+        {
+            WriteUsageError($"{name} must be a positive integer.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryParseNonNegative(string value, string name, out int parsed)
+    {
+        if (!int.TryParse(value, out parsed) || parsed < 0)
+        {
+            WriteUsageError($"{name} must be a non-negative integer.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void WriteUsageError(string message)
+    {
+        Console.Error.WriteLine($"Error: {message}");
+        Console.Error.WriteLine("Usage: Simulator <rows> <cols> <nThreads> <nOperations> <msSleep>");
+    }
+
+    private static void PerformRandomOperation(SharableSpreadSheet sheet, int userId)
+    {
+        Tuple<int, int> size = sheet.getSize();
+        int rows = size.Item1;
+        int cols = size.Item2;
+        int operation = Random.Shared.Next(12);
+
+        switch (operation)
+        {
+            case 0:
+                {
+                    int row = Random.Shared.Next(rows);
+                    int col = Random.Shared.Next(cols);
+                    string word = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                    string value = Random.Shared.Next(3) == 0 ? word : $"{word}_{Random.Shared.Next(100)}";
+                    sheet.setCell(row, col, value);
+                    Console.WriteLine($"User [{userId}]: setCell({row},{col},\"{value}\")");
+                    break;
+                }
+            case 1:
+                {
+                    int row = Random.Shared.Next(rows);
+                    int col = Random.Shared.Next(cols);
+                    string value = sheet.getCell(row, col);
+                    Console.WriteLine($"User [{userId}]: getCell({row},{col}) = \"{value}\"");
+                    break;
+                }
+            case 2:
+                {
+                    int row1 = Random.Shared.Next(rows);
+                    int row2 = Random.Shared.Next(rows);
+                    if (row1 != row2)
+                    {
+                        sheet.exchangeRows(row1, row2);
+                        Console.WriteLine($"User [{userId}]: exchangeRows({row1},{row2})");
+                    }
+
+                    break;
+                }
+            case 3:
+                {
+                    int col1 = Random.Shared.Next(cols);
+                    int col2 = Random.Shared.Next(cols);
+                    if (col1 != col2)
+                    {
+                        sheet.exchangeCols(col1, col2);
+                        Console.WriteLine($"User [{userId}]: exchangeCols({col1},{col2})");
+                    }
+
+                    break;
+                }
+            case 4:
+                {
+                    int after = Random.Shared.Next(rows);
+                    sheet.addRow(after);
+                    Console.WriteLine($"User [{userId}]: addRow({after})");
+                    break;
+                }
+            case 5:
+                {
+                    int after = Random.Shared.Next(cols);
+                    sheet.addCol(after);
+                    Console.WriteLine($"User [{userId}]: addCol({after})");
+                    break;
+                }
+            case 6:
+                {
+                    string value = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                    Tuple<int, int>? result = sheet.searchString(value);
+                    string message = result is null ? "not found" : $"found at [{result.Item1},{result.Item2}]";
+                    Console.WriteLine($"User [{userId}]: searchString(\"{value}\") => {message}");
+                    break;
+                }
+            case 7:
+                {
+                    string oldValue = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                    string newValue = $"{SampleWords[Random.Shared.Next(SampleWords.Length)]}_upd";
+                    sheet.setAll(oldValue, newValue, false);
+                    Console.WriteLine($"User [{userId}]: setAll(\"{oldValue}\", \"{newValue}\", false)");
+                    break;
+                }
+            case 8:
+                {
+                    string value = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                    bool caseSensitive = Random.Shared.Next(2) == 0;
+                    Tuple<int, int>[] result = sheet.findAll(value, caseSensitive);
+                    Console.WriteLine($"User [{userId}]: findAll(\"{value}\", caseSensitive={caseSensitive}) => count={result.Length}");
+                    break;
+                }
+            case 9:
+                {
+                    int row = Random.Shared.Next(rows);
+                    string value = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                    int col = sheet.searchInRow(row, value);
+                    string message = col == -1 ? "not found" : $"found at col {col}";
+                    Console.WriteLine($"User [{userId}]: searchInRow({row}, \"{value}\") => {message}");
+                    break;
+                }
+            case 10:
+                {
+                    int col = Random.Shared.Next(cols);
+                    string value = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                    int row = sheet.searchInCol(col, value);
+                    string message = row == -1 ? "not found" : $"found at row {row}";
+                    Console.WriteLine($"User [{userId}]: searchInCol({col}, \"{value}\") => {message}");
+                    break;
+                }
+            case 11:
+                {
+                    int row1 = Random.Shared.Next(rows);
+                    int row2 = Random.Shared.Next(rows);
+                    int col1 = Random.Shared.Next(cols);
+                    int col2 = Random.Shared.Next(cols);
+                    if (row1 > row2)
+                    {
+                        (row1, row2) = (row2, row1);
+                    }
+
+                    if (col1 > col2)
+                    {
+                        (col1, col2) = (col2, col1);
+                    }
+
+                    string value = SampleWords[Random.Shared.Next(SampleWords.Length)];
+                    Tuple<int, int>? result = sheet.searchInRange(col1, col2, row1, row2, value);
+                    string message = result is null ? "not found" : $"found at [{result.Item1},{result.Item2}]";
+                    Console.WriteLine(
+                        $"User [{userId}]: searchInRange({col1},{col2},{row1},{row2}, \"{value}\") => {message}");
+                    break;
+                }
         }
     }
 }

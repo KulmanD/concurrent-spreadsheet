@@ -1,55 +1,38 @@
-﻿
-
 public class SharableSpreadSheet
 {
     private string[,] _data;
     private Mutex[,] _cellLocks;
-
-    private readonly ReaderWriterLockSlim _structureLock = new ReaderWriterLockSlim();
-
-    private readonly Semaphore _searchLimiter; // semaphore to limit concurrent searches
+    private readonly ReaderWriterLockSlim _structureLock = new();
+    private readonly Semaphore? _searchLimiter;
     private int _rows;
     private int _cols;
 
     public SharableSpreadSheet(int nRows, int nCols, int nUsers = -1)
     {
-        _rows = nRows;
-        _cols = nCols;
-        _data = new string[_rows, _cols];
-        _cellLocks = new Mutex[_rows, _cols];
-
-        // initialize a mutex for each cell to allow fine-grained locking
-        for (int i = 0; i < _rows; i++)
+        if (nRows <= 0)
         {
-            for (int j = 0; j < _cols; j++)
-            {
-                _cellLocks[i, j] = new Mutex();
-            }
+            throw new ArgumentOutOfRangeException(nameof(nRows), "Row count must be positive.");
         }
 
-        // If a positive user limit is provided, limit concurrent searches to control resource usage.
+        if (nCols <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(nCols), "Column count must be positive.");
+        }
+
+        if (nUsers == 0 || nUsers < -1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(nUsers), "User limit must be positive, or -1 for no limit.");
+        }
+
+        _rows = nRows;
+        _cols = nCols;
+        _data = CreateEmptyData(nRows, nCols);
+        _cellLocks = CreateCellLocks(nRows, nCols);
+
         if (nUsers > 0)
         {
             _searchLimiter = new Semaphore(nUsers, nUsers);
         }
-    }
-
-    private void ValidateIndices(int row, int col)
-    {
-        if (row < 0 || row >= _rows || col < 0 || col >= _cols)
-            throw new ArgumentOutOfRangeException($"invalid cell: [{row},{col}]");
-    }
-
-    private void ValidateRow(int row)
-    {
-        if (row < 0 || row >= _rows)
-            throw new ArgumentOutOfRangeException($"innvalid row: {row}");
-    }
-
-    private void ValidateCol(int col)
-    {
-        if (col < 0 || col >= _cols)
-            throw new ArgumentOutOfRangeException($"invalid col: {col}");
     }
 
     public string getCell(int row, int col)
@@ -58,14 +41,14 @@ public class SharableSpreadSheet
         try
         {
             ValidateIndices(row, col);
-            _cellLocks[row, col].WaitOne();
+            LockCell(row, col);
             try
             {
                 return Volatile.Read(ref _data[row, col]);
             }
             finally
             {
-                _cellLocks[row, col].ReleaseMutex();
+                UnlockCell(row, col);
             }
         }
         finally
@@ -76,18 +59,20 @@ public class SharableSpreadSheet
 
     public void setCell(int row, int col, string str)
     {
+        ArgumentNullException.ThrowIfNull(str);
+
         _structureLock.EnterReadLock();
         try
         {
             ValidateIndices(row, col);
-            _cellLocks[row, col].WaitOne();
+            LockCell(row, col);
             try
             {
                 Volatile.Write(ref _data[row, col], str);
             }
             finally
             {
-                _cellLocks[row, col].ReleaseMutex();
+                UnlockCell(row, col);
             }
         }
         finally
@@ -96,49 +81,48 @@ public class SharableSpreadSheet
         }
     }
 
-
-
-    public Tuple<int, int> searchString(string str)
+    public Tuple<int, int>? searchString(string str)
     {
+        ArgumentNullException.ThrowIfNull(str);
+
         _structureLock.EnterReadLock();
         try
         {
-            if (_searchLimiter != null)
-            {
-                _searchLimiter.WaitOne();
-            }
-
-            int localRows, localCols;
-            localRows = _rows;
-            localCols = _cols;
-
+            AcquireSearchPermit();
             try
             {
-                Tuple<int, int> result = null;
+                Tuple<int, int>? result = null;
+                int localRows = _rows;
+                int localCols = _cols;
 
-                Parallel.For(0, localRows, (i, state) =>
+                Parallel.For(0, localRows, (row, state) =>
                 {
-                    for (int j = 0; j < localCols; j++)
+                    for (int col = 0; col < localCols; col++)
                     {
-                        if (state.ShouldExitCurrentIteration) return;
-                        Thread.Yield(); // yield to allow other threads to run and avoid starvation
-                        LockCell(i, j);
+                        if (state.ShouldExitCurrentIteration)
+                        {
+                            return;
+                        }
+
+                        Thread.Yield();
+                        LockCell(row, col);
                         try
                         {
-                            string cellValue = Volatile.Read(ref _data[i, j]);
-                            if (cellValue != null && str != null && string.Equals(cellValue, str, StringComparison.CurrentCultureIgnoreCase)) //case insensitive comparison
+                            string cellValue = Volatile.Read(ref _data[row, col]);
+                            if (string.Equals(cellValue, str, StringComparison.CurrentCultureIgnoreCase))
                             {
-                                var found = Tuple.Create(i, j);
-                                if (Interlocked.CompareExchange(ref result, found, null) == null)
+                                Tuple<int, int> found = Tuple.Create(row, col);
+                                if (Interlocked.CompareExchange(ref result, found, null) is null)
                                 {
                                     state.Stop();
                                 }
+
                                 return;
                             }
                         }
                         finally
                         {
-                            UnlockCell(i, j);
+                            UnlockCell(row, col);
                         }
                     }
                 });
@@ -147,10 +131,7 @@ public class SharableSpreadSheet
             }
             finally
             {
-                if (_searchLimiter != null)
-                {
-                    _searchLimiter.Release();
-                }
+                ReleaseSearchPermit();
             }
         }
         finally
@@ -158,44 +139,40 @@ public class SharableSpreadSheet
             _structureLock.ExitReadLock();
         }
     }
+
     public int searchInRow(int row, string str)
     {
+        ArgumentNullException.ThrowIfNull(str);
+
         _structureLock.EnterReadLock();
         try
         {
             ValidateRow(row);
-            if (_searchLimiter != null) {
-                _searchLimiter.WaitOne(); // limit concurrent searches if limiter is set
-            }
-            int localCols = _cols;
+            AcquireSearchPermit();
             try
             {
-                int result = -1;
-                for (int j = 0; j < localCols; j++)
+                for (int col = 0; col < _cols; col++)
                 {
-                    Thread.Yield(); // yield to allow other threads to run and avoid starvation
-                    LockCell(row, j); // lock each cell before checking
+                    Thread.Yield();
+                    LockCell(row, col);
                     try
                     {
-                        if (Volatile.Read(ref _data[row, j]) == str) // Volatile because we are reading from multiple threads , ensure visibility
+                        if (Volatile.Read(ref _data[row, col]) == str)
                         {
-                            result = j;
-                            break;
+                            return col;
                         }
                     }
                     finally
                     {
-                        UnlockCell(row, j);
+                        UnlockCell(row, col);
                     }
                 }
-                return result;
+
+                return -1;
             }
             finally
             {
-                if (_searchLimiter != null)
-                {
-                    _searchLimiter.Release();
-                }
+                ReleaseSearchPermit();
             }
         }
         finally
@@ -206,42 +183,37 @@ public class SharableSpreadSheet
 
     public int searchInCol(int col, string str)
     {
+        ArgumentNullException.ThrowIfNull(str);
+
         _structureLock.EnterReadLock();
         try
         {
             ValidateCol(col);
-            if (_searchLimiter != null) {
-                _searchLimiter.WaitOne(); // limit concurrent searches if limiter is set
-            }
-            int localRows = _rows;
+            AcquireSearchPermit();
             try
             {
-                int result = -1;
-                for (int i = 0; i < localRows; i++)
+                for (int row = 0; row < _rows; row++)
                 {
                     Thread.Yield();
-                    LockCell(i, col); // lock each cell before checking
+                    LockCell(row, col);
                     try
                     {
-                        if (Volatile.Read(ref _data[i, col]) == str)
+                        if (Volatile.Read(ref _data[row, col]) == str)
                         {
-                            result = i;
-                            break;
+                            return row;
                         }
                     }
                     finally
                     {
-                        UnlockCell(i, col);
+                        UnlockCell(row, col);
                     }
                 }
-                return result;
+
+                return -1;
             }
             finally
             {
-                if (_searchLimiter != null)
-                {
-                    _searchLimiter.Release();
-                }
+                ReleaseSearchPermit();
             }
         }
         finally
@@ -250,63 +222,47 @@ public class SharableSpreadSheet
         }
     }
 
-    public Tuple<int, int> searchInRange(int col1, int col2, int row1, int row2, string str)
+    public Tuple<int, int>? searchInRange(int col1, int col2, int row1, int row2, string str)
     {
+        ArgumentNullException.ThrowIfNull(str);
+
         _structureLock.EnterReadLock();
         try
         {
-            if (_searchLimiter != null) {
-                _searchLimiter.WaitOne(); // limit concurrent searches if limiter is set
-            }
-
-            int localRows = _rows;
-            int localCols = _cols;
-
+            ValidateRange(col1, col2, row1, row2);
+            AcquireSearchPermit();
             try
             {
-                Tuple<int, int> result = null;
-
-                // collect all coordinates in the range into a list (clamp within valid bounds)
                 var cells = new List<Tuple<int, int>>();
-                for (int i = Math.Max(0, row1); i <= Math.Min(row2, localRows - 1); i++)
-                    for (int j = Math.Max(0, col1); j <= Math.Min(col2, localCols - 1); j++)
-                        cells.Add(Tuple.Create(i, j));
-
-                cells.Sort(); // lock in lexicographic order to prevent deadlocks
-
-                foreach (var cell in cells)
+                for (int row = row1; row <= row2; row++)
                 {
-                    LockCell(cell.Item1, cell.Item2);
+                    for (int col = col1; col <= col2; col++)
+                    {
+                        cells.Add(Tuple.Create(row, col));
+                    }
                 }
 
+                LockCellsInOrder(cells);
                 try
                 {
-                    foreach (Tuple<int,int> cell in cells)
+                    foreach (Tuple<int, int> cell in cells)
                     {
                         if (Volatile.Read(ref _data[cell.Item1, cell.Item2]) == str)
                         {
-                            result = Tuple.Create(cell.Item1, cell.Item2);
-                            break;
+                            return Tuple.Create(cell.Item1, cell.Item2);
                         }
                     }
+
+                    return null;
                 }
                 finally
                 {
-                    cells.Reverse(); // unlock in reverse order
-                    foreach (var cell in cells)
-                    {
-                        UnlockCell(cell.Item1, cell.Item2);
-                    }
+                    UnlockCellsInOrder(cells);
                 }
-
-                return result;
             }
             finally
             {
-                if (_searchLimiter != null)
-                {
-                    _searchLimiter.Release();
-                }
+                ReleaseSearchPermit();
             }
         }
         finally
@@ -322,25 +278,34 @@ public class SharableSpreadSheet
         {
             ValidateRow(row1);
             ValidateRow(row2);
+            if (row1 == row2)
+            {
+                return;
+            }
 
             if (row1 > row2)
             {
                 (row1, row2) = (row2, row1);
-            } // enforce order
+            }
 
             LockRow(row1);
-            LockRow(row2);
-
             try
             {
-                for (int j = 0; j < _cols; j++)
+                LockRow(row2);
+                try
                 {
-                    (_data[row1, j], _data[row2, j]) = (_data[row2, j], _data[row1, j]);
+                    for (int col = 0; col < _cols; col++)
+                    {
+                        (_data[row1, col], _data[row2, col]) = (_data[row2, col], _data[row1, col]);
+                    }
+                }
+                finally
+                {
+                    UnlockRow(row2);
                 }
             }
             finally
             {
-                UnlockRow(row2);
                 UnlockRow(row1);
             }
         }
@@ -349,6 +314,7 @@ public class SharableSpreadSheet
             _structureLock.ExitWriteLock();
         }
     }
+
     public void exchangeCols(int col1, int col2)
     {
         _structureLock.EnterWriteLock();
@@ -356,24 +322,34 @@ public class SharableSpreadSheet
         {
             ValidateCol(col1);
             ValidateCol(col2);
+            if (col1 == col2)
+            {
+                return;
+            }
 
-            if (col1 > col2) {
-                (col1, col2) = (col2, col1); // enforce order
+            if (col1 > col2)
+            {
+                (col1, col2) = (col2, col1);
             }
 
             LockCol(col1);
-            LockCol(col2);
-
             try
             {
-                for (int i = 0; i < _rows; i++)
+                LockCol(col2);
+                try
                 {
-                    (_data[i, col1], _data[i, col2]) = (_data[i, col2], _data[i, col1]);
+                    for (int row = 0; row < _rows; row++)
+                    {
+                        (_data[row, col1], _data[row, col2]) = (_data[row, col2], _data[row, col1]);
+                    }
+                }
+                finally
+                {
+                    UnlockCol(col2);
                 }
             }
             finally
             {
-                UnlockCol(col2);
                 UnlockCol(col1);
             }
         }
@@ -388,25 +364,29 @@ public class SharableSpreadSheet
         _structureLock.EnterWriteLock();
         try
         {
-            string[,] newData = new string[_rows + 1, _cols];
-            Mutex[,] newLocks = new Mutex[_rows + 1, _cols];
+            ValidateRow(row1);
+            string[,] newData = CreateEmptyData(_rows + 1, _cols);
+            Mutex[,] newLocks = CreateCellLocks(_rows + 1, _cols);
 
-            // copy existing data and insert new empty row after row1
-            for (int i = 0, k = 0; i <= _rows; i++, k++)
+            for (int row = 0; row < _rows + 1; row++)
             {
-                if (i == row1 + 1) {
-                    k--; // keep k at previous row to insert empty row
-                }
-                for (int j = 0; j < _cols; j++)
+                if (row == row1 + 1)
                 {
-                    newData[i, j] = (i == row1 + 1) ? "" : _data[k, j];
-                    newLocks[i, j] = new Mutex(); // initialize new mutex for each cell
+                    continue;
+                }
+
+                int sourceRow = row <= row1 ? row : row - 1;
+                for (int col = 0; col < _cols; col++)
+                {
+                    newData[row, col] = _data[sourceRow, col];
                 }
             }
 
+            Mutex[,] oldLocks = _cellLocks;
             _data = newData;
             _cellLocks = newLocks;
             _rows++;
+            DisposeCellLocks(oldLocks);
         }
         finally
         {
@@ -419,30 +399,29 @@ public class SharableSpreadSheet
         _structureLock.EnterWriteLock();
         try
         {
-            string[,] newData = new string[_rows, _cols + 1];
-            Mutex[,] newLocks = new Mutex[_rows, _cols + 1];
+            ValidateCol(col1);
+            string[,] newData = CreateEmptyData(_rows, _cols + 1);
+            Mutex[,] newLocks = CreateCellLocks(_rows, _cols + 1);
 
-            // copy existing data and insert new empty column after col1
-            for (int j = 0, nj = 0; j <= _cols; j++, nj++)
+            for (int col = 0; col < _cols + 1; col++)
             {
-                if (j == col1 + 1) nj--; // keep nj at previous col to insert empty col
-                for (int i = 0; i < _rows; i++)
+                if (col == col1 + 1)
                 {
-                    if (j == col1 + 1)
-                    {
-                        newData[i, j] = "";
-                    }
-                    else
-                    {
-                        newData[i, j] = _data[i, nj];
-                    }
-                    newLocks[i, j] = new Mutex(); // initialize new mutex for each cell
+                    continue;
+                }
+
+                int sourceCol = col <= col1 ? col : col - 1;
+                for (int row = 0; row < _rows; row++)
+                {
+                    newData[row, col] = _data[row, sourceCol];
                 }
             }
 
+            Mutex[,] oldLocks = _cellLocks;
             _data = newData;
             _cellLocks = newLocks;
             _cols++;
+            DisposeCellLocks(oldLocks);
         }
         finally
         {
@@ -452,37 +431,36 @@ public class SharableSpreadSheet
 
     public Tuple<int, int>[] findAll(string str, bool caseSensitive)
     {
+        ArgumentNullException.ThrowIfNull(str);
+
         _structureLock.EnterReadLock();
         try
         {
-            List<Tuple<int, int>> matches = new List<Tuple<int, int>>();
-            if (_searchLimiter != null) _searchLimiter.WaitOne();
-
+            AcquireSearchPermit();
             try
             {
-                for (int i = 0; i < _rows; i++)
-                for (int j = 0; j < _cols; j++)
+                var matches = new List<Tuple<int, int>>();
+                for (int row = 0; row < _rows; row++)
                 {
-                    LockCell(i, j);
-                    try
+                    for (int col = 0; col < _cols; col++)
                     {
-                        string cell = Volatile.Read(ref _data[i, j]);
-                        bool match;
-                        if (caseSensitive)
+                        LockCell(row, col);
+                        try
                         {
-                            match = cell == str;
-                        }
-                        else
-                        {
-                            match = string.Equals(cell, str, StringComparison.OrdinalIgnoreCase);
-                        }
+                            string cell = Volatile.Read(ref _data[row, col]);
+                            bool match = caseSensitive
+                                ? cell == str
+                                : string.Equals(cell, str, StringComparison.OrdinalIgnoreCase);
 
-                        if (match)
-                            matches.Add(Tuple.Create(i, j));
-                    }
-                    finally
-                    {
-                        UnlockCell(i, j);
+                            if (match)
+                            {
+                                matches.Add(Tuple.Create(row, col));
+                            }
+                        }
+                        finally
+                        {
+                            UnlockCell(row, col);
+                        }
                     }
                 }
 
@@ -490,10 +468,7 @@ public class SharableSpreadSheet
             }
             finally
             {
-                if (_searchLimiter != null)
-                {
-                    _searchLimiter.Release();
-                }
+                ReleaseSearchPermit();
             }
         }
         finally
@@ -504,32 +479,33 @@ public class SharableSpreadSheet
 
     public void setAll(string oldStr, string newStr, bool caseSensitive)
     {
+        ArgumentNullException.ThrowIfNull(oldStr);
+        ArgumentNullException.ThrowIfNull(newStr);
+
         _structureLock.EnterWriteLock();
         try
         {
-            for (int i = 0; i < _rows; i++)
-            for (int j = 0; j < _cols; j++)
+            for (int row = 0; row < _rows; row++)
             {
-                LockCell(i, j); // lock each cell before reading and potentially writing
-                try
+                for (int col = 0; col < _cols; col++)
                 {
-                    string cell = Volatile.Read(ref _data[i, j]);
-                    bool match;
-                    if (caseSensitive)
+                    LockCell(row, col);
+                    try
                     {
-                        match = cell == oldStr;
+                        string cell = Volatile.Read(ref _data[row, col]);
+                        bool match = caseSensitive
+                            ? cell == oldStr
+                            : string.Equals(cell, oldStr, StringComparison.OrdinalIgnoreCase);
+
+                        if (match)
+                        {
+                            Volatile.Write(ref _data[row, col], newStr);
+                        }
                     }
-                    else
+                    finally
                     {
-                        match = string.Equals(cell, oldStr, StringComparison.OrdinalIgnoreCase);
+                        UnlockCell(row, col);
                     }
-                    if (match) {
-                        Volatile.Write(ref _data[i, j], newStr);
-                    }
-                }
-                finally
-                {
-                    UnlockCell(i, j);
                 }
             }
         }
@@ -541,28 +517,34 @@ public class SharableSpreadSheet
 
     public Tuple<int, int> getSize()
     {
-        return Tuple.Create(_rows, _cols);
+        _structureLock.EnterReadLock();
+        try
+        {
+            return Tuple.Create(_rows, _cols);
+        }
+        finally
+        {
+            _structureLock.ExitReadLock();
+        }
     }
 
     public void save(string fileName)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
         _structureLock.EnterWriteLock();
         try
         {
-
-            int localRows = _rows;
-            int localCols = _cols;
-            string [,] snapshot = (string[,])_data.Clone(); // Shallow copy: contents are strings, so this is safe
-
-            using (StreamWriter sw = new StreamWriter(fileName))
+            using var writer = new StreamWriter(fileName);
+            for (int row = 0; row < _rows; row++)
             {
-                for (int i = 0; i < localRows; i++)
+                var line = new string[_cols];
+                for (int col = 0; col < _cols; col++)
                 {
-                    string[] line = new string[localCols];
-                    for (int j = 0; j < localCols; j++)
-                        line[j] = snapshot[i, j];
-                    sw.WriteLine(string.Join(",", line));
+                    line[col] = _data[row, col];
                 }
+
+                writer.WriteLine(string.Join(',', line));
             }
         }
         finally
@@ -573,31 +555,40 @@ public class SharableSpreadSheet
 
     public void load(string fileName)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        string[] lines = File.ReadAllLines(fileName);
+        if (lines.Length == 0)
+        {
+            throw new InvalidDataException("The spreadsheet file is empty.");
+        }
+
+        string[][] rows = lines.Select(line => line.Split(',')).ToArray();
+        int newCols = rows[0].Length;
+        if (rows.Any(row => row.Length != newCols))
+        {
+            throw new InvalidDataException("Every CSV row must contain the same number of cells.");
+        }
+
+        string[,] newData = CreateEmptyData(rows.Length, newCols);
+        Mutex[,] newLocks = CreateCellLocks(rows.Length, newCols);
+        for (int row = 0; row < rows.Length; row++)
+        {
+            for (int col = 0; col < newCols; col++)
+            {
+                newData[row, col] = rows[row][col];
+            }
+        }
+
         _structureLock.EnterWriteLock();
         try
         {
-            // read the file into memory before locking to minimize lock time - efficency improvmnet
-            var lines = File.ReadAllLines(fileName);
-            int newRows = lines.Length;
-            int newCols = lines[0].Split(',').Length;
-            string[,] newData = new string[newRows, newCols];
-            Mutex[,] newLocks = new Mutex[newRows, newCols];
-
-            for (int i = 0; i < newRows; i++)
-            {
-                var cells = lines[i].Split(',');
-                for (int j = 0; j < newCols; j++)
-                {
-                    newData[i, j] = cells[j];
-                    newLocks[i, j] = new Mutex();
-                }
-            }
-
-            // replace the spreadsheet under structure lock to prevent concurrent structural changes
+            Mutex[,] oldLocks = _cellLocks;
             _data = newData;
             _cellLocks = newLocks;
-            _rows = newRows;
+            _rows = rows.Length;
             _cols = newCols;
+            DisposeCellLocks(oldLocks);
         }
         finally
         {
@@ -605,35 +596,137 @@ public class SharableSpreadSheet
         }
     }
 
-    // lock individual cell with a timeout to allow concurrency and avoid deadlock
+    internal void UnlockCell(int row, int col)
+    {
+        _cellLocks[row, col].ReleaseMutex();
+    }
+
+    internal bool TryLockCell(int row, int col, int timeoutMs = 1000)
+    {
+        if (timeoutMs < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeoutMs), "Timeout must be non-negative.");
+        }
+
+        ValidateIndices(row, col);
+        return _cellLocks[row, col].WaitOne(timeoutMs);
+    }
+
+    private static string[,] CreateEmptyData(int rows, int cols)
+    {
+        var data = new string[rows, cols];
+        for (int row = 0; row < rows; row++)
+        {
+            for (int col = 0; col < cols; col++)
+            {
+                data[row, col] = string.Empty;
+            }
+        }
+
+        return data;
+    }
+
+    private static Mutex[,] CreateCellLocks(int rows, int cols)
+    {
+        var locks = new Mutex[rows, cols];
+        for (int row = 0; row < rows; row++)
+        {
+            for (int col = 0; col < cols; col++)
+            {
+                locks[row, col] = new Mutex();
+            }
+        }
+
+        return locks;
+    }
+
+    private static void DisposeCellLocks(Mutex[,] locks)
+    {
+        foreach (Mutex cellLock in locks)
+        {
+            cellLock.Dispose();
+        }
+    }
+
+    private void ValidateIndices(int row, int col)
+    {
+        ValidateRow(row);
+        ValidateCol(col);
+    }
+
+    private void ValidateRow(int row)
+    {
+        if (row < 0 || row >= _rows)
+        {
+            throw new ArgumentOutOfRangeException(nameof(row), row, $"Row must be between 0 and {_rows - 1}.");
+        }
+    }
+
+    private void ValidateCol(int col)
+    {
+        if (col < 0 || col >= _cols)
+        {
+            throw new ArgumentOutOfRangeException(nameof(col), col, $"Column must be between 0 and {_cols - 1}.");
+        }
+    }
+
+    private void ValidateRange(int col1, int col2, int row1, int row2)
+    {
+        ValidateCol(col1);
+        ValidateCol(col2);
+        ValidateRow(row1);
+        ValidateRow(row2);
+
+        if (col1 > col2)
+        {
+            throw new ArgumentException("The first column must not be greater than the second column.", nameof(col1));
+        }
+
+        if (row1 > row2)
+        {
+            throw new ArgumentException("The first row must not be greater than the second row.", nameof(row1));
+        }
+    }
+
+    private void AcquireSearchPermit()
+    {
+        _searchLimiter?.WaitOne();
+    }
+
+    private void ReleaseSearchPermit()
+    {
+        _searchLimiter?.Release();
+    }
+
     private void LockCell(int row, int col)
     {
         ValidateIndices(row, col);
-        var acquired = _cellLocks[row, col].WaitOne(1000); // wait up to 1000ms
-        if (!acquired)
-            throw new TimeoutException($"Lock on cell [{row},{col}] timed out");
-    }
-
-    //changed to public for testing purposes
-    public void UnlockCell(int row, int col)
-    {
-        _cellLocks[row, col].ReleaseMutex();
+        if (!_cellLocks[row, col].WaitOne(1000))
+        {
+            throw new TimeoutException($"Lock on cell [{row},{col}] timed out.");
+        }
     }
 
     private void LockRow(int row)
     {
         ValidateRow(row);
         var cells = new List<Tuple<int, int>>();
-        for (int j = 0; j < _cols; j++)
-            cells.Add(Tuple.Create(row, j));
+        for (int col = 0; col < _cols; col++)
+        {
+            cells.Add(Tuple.Create(row, col));
+        }
+
         LockCellsInOrder(cells);
     }
 
     private void UnlockRow(int row)
     {
         var cells = new List<Tuple<int, int>>();
-        for (int j = 0; j < _cols; j++)
-            cells.Add(Tuple.Create(row, j));
+        for (int col = 0; col < _cols; col++)
+        {
+            cells.Add(Tuple.Create(row, col));
+        }
+
         UnlockCellsInOrder(cells);
     }
 
@@ -641,36 +734,55 @@ public class SharableSpreadSheet
     {
         ValidateCol(col);
         var cells = new List<Tuple<int, int>>();
-        for (int i = 0; i < _rows; i++)
-            cells.Add(Tuple.Create(i, col));
+        for (int row = 0; row < _rows; row++)
+        {
+            cells.Add(Tuple.Create(row, col));
+        }
+
         LockCellsInOrder(cells);
     }
 
     private void UnlockCol(int col)
     {
         var cells = new List<Tuple<int, int>>();
-        for (int i = 0; i < _rows; i++)
-            cells.Add(Tuple.Create(i, col));
+        for (int row = 0; row < _rows; row++)
+        {
+            cells.Add(Tuple.Create(row, col));
+        }
+
         UnlockCellsInOrder(cells);
     }
 
-    private void LockCellsInOrder(List<Tuple<int, int>> cells)
+    private void LockCellsInOrder(IEnumerable<Tuple<int, int>> cells)
     {
-        cells.Sort(); // lexicographical order
-        foreach (var cell in cells)
-            LockCell(cell.Item1, cell.Item2);
+        Tuple<int, int>[] orderedCells = cells.OrderBy(cell => cell.Item1).ThenBy(cell => cell.Item2).ToArray();
+        var acquiredCells = new List<Tuple<int, int>>(orderedCells.Length);
+
+        try
+        {
+            foreach (Tuple<int, int> cell in orderedCells)
+            {
+                LockCell(cell.Item1, cell.Item2);
+                acquiredCells.Add(cell);
+            }
+        }
+        catch
+        {
+            for (int index = acquiredCells.Count - 1; index >= 0; index--)
+            {
+                Tuple<int, int> cell = acquiredCells[index];
+                UnlockCell(cell.Item1, cell.Item2);
+            }
+
+            throw;
+        }
     }
 
-    private void UnlockCellsInOrder(List<Tuple<int, int>> cells)
+    private void UnlockCellsInOrder(IEnumerable<Tuple<int, int>> cells)
     {
-        cells.Sort(); // same order as locking
-        cells.Reverse(); // unlock in reverse
-        foreach (var cell in cells)
+        foreach (Tuple<int, int> cell in cells.OrderByDescending(cell => cell.Item1).ThenByDescending(cell => cell.Item2))
+        {
             UnlockCell(cell.Item1, cell.Item2);
-    }
-    internal bool TryLockCell(int row, int col, int timeoutMs = 1000)
-    {
-        ValidateIndices(row, col);
-        return _cellLocks[row, col].WaitOne(timeoutMs);
+        }
     }
 }

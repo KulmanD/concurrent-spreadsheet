@@ -1,94 +1,113 @@
 # Concurrent Spreadsheet
 
-[![Build](https://github.com/KulmanD/concurrent-spreadsheet/actions/workflows/build.yml/badge.svg)](https://github.com/KulmanD/concurrent-spreadsheet/actions/workflows/build.yml)
+[![Build and test](https://github.com/KulmanD/concurrent-spreadsheet/actions/workflows/build.yml/badge.svg)](https://github.com/KulmanD/concurrent-spreadsheet/actions/workflows/build.yml)
 
-A thread-safe, in-memory spreadsheet engine and multithreaded workload simulator built with C# and .NET 8. The project explores practical synchronization strategies for shared mutable state, including fine-grained cell locking, structure-level reader/writer coordination, bounded search concurrency, and deterministic lock ordering.
+A thread-safe, in-memory spreadsheet engine with a concurrent workload simulator and a Windows Forms desktop interface. This collaborative academic project applies operating-system synchronization concepts to a shared mutable data structure using C# and .NET 8.
 
 ## Overview
 
-`SharableSpreadSheet` exposes spreadsheet operations that can be called concurrently by multiple users. Individual cells are protected by mutexes, while structural operations such as adding rows or columns use a `ReaderWriterLockSlim` to coordinate safely with reads and writes. A console simulator creates concurrent workers and exercises the API with randomized operations.
+`SharableSpreadSheet` supports cell, search, replacement, structural, and persistence operations that may be called by multiple users. Cell-level mutexes allow unrelated cells to be accessed independently. A structure-level `ReaderWriterLockSlim` keeps dimensions stable while rows or columns change, and an optional semaphore limits simultaneous searches.
 
-The repository also retains alternative synchronization experiments and an early desktop UI prototype to show the project's development path. The working, portfolio-ready component is the console-based concurrency engine.
+The repository provides three ways to explore the implementation:
+
+- The spreadsheet engine and its existing public API
+- A randomized console simulator that runs concurrent users
+- A Windows Forms grid for editing, applying, saving, and loading spreadsheet data
 
 ## Features
 
 - Thread-safe cell reads and writes
-- Case-sensitive and case-insensitive search operations
-- Search across the full sheet, one row, one column, or a range
-- Parallel full-sheet search with atomic result selection
-- Configurable limit on concurrent searches
-- Row and column exchange operations
+- Full-sheet, row, column, and bounded-range searches
+- Configurable limit on simultaneous search operations
+- Row and column exchange
 - Dynamic row and column insertion
-- Find-all and replace-all operations
-- CSV save and load support
-- Multithreaded randomized workload simulation
-- Ordered lock acquisition and reverse-order release to reduce deadlock risk
+- Case-sensitive or case-insensitive find-all and replace-all operations
+- Basic CSV save and load
+- Concurrent randomized workload simulation
+- Windows desktop grid with Apply, Save, and Load workflows
+- Automated API, persistence, validation, and bounded concurrency tests
+- Ubuntu and Windows continuous integration
 
-## Architecture and Project Structure
+## Architecture and project structure
 
 | Path | Responsibility |
 | --- | --- |
-| `Threads and Synchronization/SharableSpreadSheet.cs` | Primary thread-safe spreadsheet implementation and public API |
-| `Threads and Synchronization/Simulator.cs` | Console entry point and concurrent workload generator |
-| `Threads and Synchronization/Mutex_semphore.cs` | Alternative implementation based on mutexes and a semaphore |
-| `Threads and Synchronization/MySemaphore.cs` | Educational counting-semaphore implementation using `Monitor` |
-| `Threads and Synchronization/SharableSpreadSheetConcurrencyTests.cs` | Archived, commented experimental test harness |
-| `SpreadSheetApp/` | Early WinForms UI prototype; incomplete and not part of the supported build path |
+| `Threads and Synchronization/SharableSpreadSheet.cs` | Thread-safe spreadsheet engine and public API |
+| `Threads and Synchronization/Simulator.cs` | Console entry point and randomized concurrent workload |
+| `Threads and Synchronization/MySemaphore.cs` | Non-production educational semaphore example, excluded from the application build |
+| `SpreadSheetApp/` | Windows Forms interface; links to the shared engine source instead of maintaining a duplicate |
+| `ConcurrentSpreadsheet.Tests/` | xUnit functional and bounded concurrency tests |
+| `.github/workflows/build.yml` | Ubuntu and Windows build, test, and smoke-test pipeline |
 
-### Synchronization Model
+### Synchronization model
 
-The primary implementation combines several levels of coordination:
+1. A `ReaderWriterLockSlim` coordinates structural changes with operations that depend on the current dimensions.
+2. Each cell owns a mutex, allowing fine-grained access to separate cells.
+3. An optional semaphore bounds concurrent searches when a positive user limit is supplied.
+4. Multi-cell operations acquire locks in coordinate order and release them in reverse order. Partial acquisition is rolled back if a later lock times out.
+5. `Interlocked` publishes the first parallel search result atomically, while `Volatile` is used for cell visibility.
 
-1. A `ReaderWriterLockSlim` protects spreadsheet dimensions and structural changes.
-2. A mutex per cell allows unrelated cell operations to proceed independently.
-3. A semaphore optionally limits the number of simultaneous search operations.
-4. Multi-cell operations acquire locks in a stable coordinate order and release them in reverse order.
-5. `Volatile` and `Interlocked` operations provide visibility and atomic result publication where required.
-
-This design demonstrates the trade-off between fine-grained concurrency and the additional coordination required for operations that affect the whole data structure.
+This design keeps the original synchronization architecture while showing the trade-offs between fine-grained concurrency and safe whole-structure operations.
 
 ## Technologies
 
-- C#
-- .NET 8
+- C# and .NET 8
+- Windows Forms
+- xUnit and .NET Test SDK
 - Task Parallel Library (`Task`, `Parallel.For`)
-- Threading primitives: `Mutex`, `Semaphore`, `Monitor`, and `ReaderWriterLockSlim`
-- Atomic and memory-visibility operations: `Interlocked` and `Volatile`
-- CSV file persistence
-- JetBrains Rider / .NET CLI
+- `Mutex`, `Semaphore`, and `ReaderWriterLockSlim`
+- `Interlocked` and `Volatile`
+- GitHub Actions on Ubuntu and Windows
+- Basic file I/O and CSV persistence
 
-## Skills and Knowledge Demonstrated
+## Skills and knowledge demonstrated
 
 - Concurrent programming and shared-state protection
 - Critical-section design and synchronization granularity
-- Deadlock prevention through consistent lock ordering
+- Deadlock prevention through deterministic lock ordering
+- Lock cleanup and failure-safe resource handling
 - Reader/writer coordination for mutable data structures
-- Thread throttling with semaphores
-- Parallel search and atomic coordination
-- Defensive lock release with `try`/`finally`
-- API validation and exception handling
-- Multithreaded workload simulation
-- File I/O and basic persistence
-- Evaluation of alternative synchronization approaches
+- Search throttling with semaphores
+- Parallel search and atomic result publication
+- Defensive validation and nullable-reference handling
+- Automated functional and bounded concurrency testing
+- Cross-platform console development and Windows desktop development
+- Continuous integration and portfolio-oriented repository maintenance
 
-## Getting Started
-
-### Prerequisites
+## Prerequisites
 
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-- macOS, Linux, or Windows for the console project
+- Windows 10 or 11 to run the Windows Forms interface
+- macOS, Linux, or Windows to build and run the engine, simulator, and tests
 
-### Clone and Build
+## Build and test
+
+Clone the repository:
 
 ```bash
 git clone https://github.com/KulmanD/concurrent-spreadsheet.git
 cd concurrent-spreadsheet
+```
+
+Build the cross-platform engine and simulator:
+
+```bash
 dotnet build "Threads and Synchronization/Threads and Synchronization.csproj" --configuration Release
 ```
 
-The full solution includes an incomplete Windows desktop prototype. Build the core project directly with the command above.
+Run the test suite:
 
-### Run the Simulator
+```bash
+dotnet test "ConcurrentSpreadsheet.Tests/ConcurrentSpreadsheet.Tests.csproj" --configuration Release
+```
+
+On Windows, build the complete solution, including the desktop interface:
+
+```powershell
+dotnet build "Threads and Synchronization.sln" --configuration Release
+```
+
+## Run the simulator
 
 ```bash
 dotnet run \
@@ -97,46 +116,63 @@ dotnet run \
   -- 10 10 4 25 10
 ```
 
-Arguments are positional:
+The five positional arguments are:
 
-| Argument | Description |
-| --- | --- |
-| `rows` | Initial number of rows |
-| `cols` | Initial number of columns |
-| `nThreads` | Number of concurrent simulated users |
-| `nOperations` | Operations performed by each user |
-| `msSleep` | Delay in milliseconds between operations |
+| Argument | Requirement | Description |
+| --- | --- | --- |
+| `rows` | Positive integer | Initial row count |
+| `cols` | Positive integer | Initial column count |
+| `nThreads` | Positive integer | Number of concurrent simulated users |
+| `nOperations` | Non-negative integer | Operations performed by each user |
+| `msSleep` | Non-negative integer | Delay between operations in milliseconds |
 
-Example output:
+Invalid arguments produce a clear usage message and a non-zero exit code.
 
-```text
-[Simulator] created spreadsheet 10x10, 4 users, 25 ops/thread, sleep: 10ms.
-User [0]: setCell(2,4,"hello")
-User [2]: searchString("years") => found at [3,5]
-User [1]: exchangeRows(1,7)
---[Simulator]-- all user threads completed successfully.
+## Run the Windows interface
+
+On Windows:
+
+```powershell
+dotnet run --project "SpreadSheetApp/SpreadSheetApp.csproj" --configuration Release
 ```
 
-## Current Limitations
+Edit values directly in the grid, select **Apply changes** to update the in-memory spreadsheet, and use **Save** or **Load** for CSV files. Saving also applies current grid edits first.
 
-- The core project builds successfully but currently reports nullable-reference warnings.
-- The `SpreadSheetApp` WinForms prototype is incomplete and does not build as part of the solution.
-- The concurrency test harness is archived as commented source rather than an automated test project.
-- CSV persistence is intentionally basic and does not fully support quoted fields, embedded commas, or embedded newlines.
-- Synchronization objects are not yet exposed through a disposal lifecycle.
-- The project is an educational concurrency exercise and has not been hardened for production workloads.
+## Tests
 
-## Future Improvements
+The xUnit suite covers:
 
-- Add an automated xUnit test project with repeatable stress and race-condition tests
-- Resolve nullable-reference warnings and strengthen input validation
-- Extract the spreadsheet engine into a reusable class library
-- Replace basic CSV parsing with standards-compliant serialization
-- Add cancellation, deterministic random seeds, and performance metrics to the simulator
-- Consolidate or remove legacy synchronization experiments
-- Complete the desktop UI or move it to a separate repository
-- Add a short terminal recording demonstrating concurrent operations
+- Construction, empty-cell initialization, get/set, and invalid inputs
+- Size reads, row/column insertion, and row/column exchange
+- Full, row, column, and range searches
+- Find-all, replace-all, and case-sensitivity behavior
+- Basic CSV save/load and malformed file handling
+- Same-cell and disjoint-cell access
+- Simultaneous bounded searches
+- Structural updates alongside size reads
+- Repeated mixed operations with bounded completion times
+- Cleanup of locks already acquired when a later multi-cell lock times out
 
-## Portfolio Context
+## Limitations
 
-This project demonstrates hands-on understanding of operating-system and application-level concurrency concepts. It translates synchronization theory into a concrete shared data structure, compares multiple coordination mechanisms, and uses a simulator to exercise behavior under concurrent access.
+- CSV support is intentionally basic. Commas, quotes, and embedded newlines inside cell values are not escaped or parsed as standard CSV fields.
+- Data is stored in memory; there is no database, autosave, or recovery log.
+- The graphical interface is Windows-only.
+- Windows CI verifies that the interface builds successfully, but the repository does not include automated UI interaction tests.
+- The spreadsheet does not evaluate formulas or provide formatting, sorting, or workbook features.
+- Mutex acquisition uses a fixed timeout and does not expose cancellation.
+- The project is an educational concurrency exercise rather than a production spreadsheet application.
+
+## Future improvements
+
+- Replace the basic CSV implementation with standards-compliant serialization
+- Add cancellation and configurable lock timeouts
+- Add deterministic simulator seeds and performance metrics
+- Extract the engine into a reusable class library while preserving a compatibility layer
+- Add formula evaluation and richer desktop editing features
+- Benchmark alternative synchronization strategies under repeatable workloads
+- Expand stress testing across longer-running and higher-contention scenarios
+
+## Portfolio context
+
+This project demonstrates how synchronization theory can be applied to a concrete shared data structure. It highlights fine-grained locking, reader/writer coordination, bounded concurrency, deadlock avoidance, failure-safe cleanup, validation, desktop integration, automated testing, and cross-platform CI.

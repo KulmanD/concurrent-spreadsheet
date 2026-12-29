@@ -34,10 +34,17 @@ __pycache__/
 # Local configuration and secrets
 appsettings.*.local.json
 secrets.json
+.env
+.env.*
+!.env.example
 *.pfx
 *.p12
 *.key
 *.pem
+
+# Academic submission artifacts
+Report.pdf
+*.zip
 
 # Logs and temporary files
 *.log
